@@ -6,7 +6,7 @@ Implements the KServe Open Inference Protocol
 
 """
 
-import asyncio  # noqa F401
+import asyncio
 import dataclasses as dc
 import importlib.metadata
 import logging
@@ -116,7 +116,7 @@ api = FastAPI()
 
 
 # ---------------------------------------------------------------------------
-# Deployment
+# GenericServe Deployment
 # ---------------------------------------------------------------------------
 
 
@@ -305,6 +305,11 @@ class GenericServe:
         return list(np.split(output, split_indices))
 
 
+# ---------------------------------------------------------------------------
+# Gateway Deployment
+# ---------------------------------------------------------------------------
+
+
 @serve.deployment(num_replicas=1)
 @serve.ingress(api)
 class Gateway:
@@ -379,6 +384,11 @@ class Gateway:
         if not await self._is_ready(latest["application"], _claims):
             raise HTTPException(503, "one or more models not ready")
         return {"ready": True}
+
+
+# ---------------------------------------------------------------------------
+# Build methods for ServeConfigV2
+# ---------------------------------------------------------------------------
 
 
 def build_gateway(args: dict) -> serve.Application:

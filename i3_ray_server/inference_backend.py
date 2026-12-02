@@ -9,7 +9,6 @@ from typing import Any, ClassVar
 
 import numpy as np
 import numpy.typing as npt
-from packaging.version import Version
 
 LOGGER = logging.getLogger("ray")
 
@@ -29,8 +28,12 @@ class BackendConfig:
             Model version
         model_path: str | None = None
             Can be a specific path, or leave None to automatically build from model_repo, model_name, model_version
+        batch_max_size: int = 1
+            Maximum amount of inference to batch when offloading to GPU. Default=1
+        batch_wait_time_out_s: float = 0.01
+            Maximum amount of time in seconds to wait for requests to batch. Default=0.01
         options: dict[str, Any]
-            Dict containing runtime specific configuration for a InferenceBackend
+            Dict containing runtime specific configuration for a InferenceBackend. See InferenceBacked for more specification.
     """
 
     runtime: str
@@ -149,7 +152,7 @@ class OnnxBackend(InferenceBackend):
     }
 
     def load(self):
-        import onnxruntime as ort  # type: ignore
+        import onnxruntime as ort
 
         self._version = {
             "onnxruntime": ort.get_version_string(),
@@ -295,7 +298,9 @@ class OnnxBackend(InferenceBackend):
             idx = providers.index("TensorrtExecutionProvider")
             providers[idx] = ("TensorrtExecutionProvider", trt_options)
         if "CUDAExecutionProvider" in providers:
-            # TODO: Add CUDAExecutionProvider provider options
-            pass
+            cuda_options = self._config.options.get("cuda_provider_options", {})
+
+            idx = providers.index("CUDAExecutionProvider")
+            providers[idx] = ("CUDAExecutionProvider", cuda_options)
 
         return providers
