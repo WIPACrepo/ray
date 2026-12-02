@@ -1,16 +1,9 @@
 """
-Ray Serve V2 inference server for tglauch_classifier.
+Ray Serve V2 inference server implementation for a generic runtime backend.
 
-Replaces the Triton server. Implements the KServe Open Inference Protocol
+Implements the KServe Open Inference Protocol
 (V2) HTTP API so existing clients using ray_serve.py work unchanged.
 
-Triton config.pbtxt equivalents:
-    - platform:          onnxruntime + TensorRT execution provider
-    - instance_group:    num_replicas=4, num_gpus=1 per replica
-    - max_batch_size:    4000 (Triton total); TRT profile max is 250 per call,
-                         so Ray Serve batching is capped at 250
-    - dynamic_batching:  @serve.batch with batch_wait_timeout_s=0.001 (1ms)
-    - version_policy:    version 3 hardcoded as self.model_version below
 """
 
 import asyncio  # noqa F401
@@ -22,7 +15,7 @@ from typing import Annotated, Any
 
 import numpy as np
 import numpy.typing as npt
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from packaging.version import Version
 from ray import serve  # type: ignore[unresolved-import,import-untyped]
@@ -30,7 +23,7 @@ from rest_tools.utils import OpenIDAuth
 from wipac_dev_tools import from_environment_as_dataclass
 from wipac_dev_tools.logging_tools import LoggerLevel
 
-from inference_backend import *
+from .inference_backend import *
 
 
 @dc.dataclass(frozen=True)
@@ -140,27 +133,27 @@ class GenericServe:
         self.backend = create_backend(self.config)
         self.backend.load()
 
-        self._batch_inference.set_max_batch_size(  # type: ignore[attr-defined,reportAttributeAccessIssue]
+        self._batch_inference.set_max_batch_size(  # ty: ignore[missing-attribute] # type: ignore[attr-defined,reportAttributeAccessIssue]
             self.backend.batch_max_size
         )
-        self._batch_inference.set_batch_wait_timeout_s(  # type: ignore[attr-defined,reportAttributeAccessIssue]
+        self._batch_inference.set_batch_wait_timeout_s(  # ty: ignore[missing-attribute] # type: ignore[attr-defined,reportAttributeAccessIssue]
             self.backend.batch_wait_time_out_s
         )
 
         LOGGER.info(
             f"Serve deployment ready  "
             f"model={self.backend.model_name!r} version={self.backend.model_version}  "
+            f"model path: {self.backend.model_path} "
             f"auth={'disabled (CI)' if ENV.CI else 'enabled'}"
         )
         LOGGER.info(
-            f"versions:  "
-            f"server={_pkg_version('i3-ml-suite')}  "
-            f"onnxruntime={_pkg_version('onnxruntime')}  "
+            f"runtime backend and versions:  "
+            f"backend={self.backend.version()} "
+            f"server={_pkg_version('i3-ray-server')}  "
             f"ray={_pkg_version('ray')}"
         )
-        LOGGER.info(f"model path: {self.backend.model_path}")
         LOGGER.info(
-            f"ONNX tensors:  "
+            f"Input/Output tensors:  "
             f"inputs: \n{self.backend.model_metadata['inputs']}\n"
             f"outputs: \n{self.backend.model_metadata['outputs']}"
         )
@@ -205,6 +198,8 @@ class GenericServe:
             LOGGER.error(f"warm failed {exc}")
             raise
 
+        data = result.flatten().tolist()
+
         return {
             "id": "warm",
             "model_name": self.backend.model_name,
@@ -214,7 +209,7 @@ class GenericServe:
                     "name": self.backend.model_metadata["outputs"][0]["name"],
                     "datatype": self.backend.model_metadata["outputs"][0]["datatype"],
                     "shape": self.backend.model_metadata["outputs"][0]["shape"],
-                    "data": result.flatten().tolist(),
+                    "data": data,
                 }
             ],
         }
@@ -267,6 +262,8 @@ class GenericServe:
             f"{(time.monotonic() - t0) * 1000:.1f}ms"
         )
 
+        data = (result.flatten().tolist(),)
+
         return {
             "id": request_id,
             "model_name": self.backend.model_name,
@@ -276,7 +273,7 @@ class GenericServe:
                     "name": self.backend.model_metadata["outputs"][0]["name"],
                     "datatype": self.backend.model_metadata["outputs"][0]["datatype"],
                     "shape": list(result.shape),
-                    "data": result.flatten().tolist(),
+                    "data": data,
                 }
             ],
         }
@@ -304,13 +301,14 @@ class GenericServe:
         # returns [batched_result] unchanged.
         sizes = [arr.shape[0] for arr in input_arrays]
         split_indices: list[int] = np.cumsum(sizes)[:-1].tolist()
+
         return list(np.split(output, split_indices))
 
 
 @serve.deployment(num_replicas=1)
 @serve.ingress(api)
 class Gateway:
-    """Gateway app to handle KServe V2 API endpoints for serve liveness and readiness
+    """Gateway app to handle KServe V2 API endpoints for server liveness and readiness
 
     Also provides endpoints for latest model verssion readiness and infer for other Ray Serve deployments.
     """
@@ -322,17 +320,20 @@ class Gateway:
         self._handles = {}
 
     def _handle(self, app: str):
+        """Return Ray Serve app handle"""
         if app not in self._handles:
             self._handles[app] = serve.get_app_handle(app)
         return self._handles[app]
 
     def _latest(self, name: str) -> dict:
-        versions = [m for m in self.models if m["name"] == name]
+        """Return latest version for a model"""
+        versions = [m for m in self.models if m["model"] == name]
         if not versions:
             raise HTTPException(404, f"unknown model {name!r}")
         return max(versions, key=lambda m: Version(m["version"]))
 
     async def _is_ready(self, app: str, *args) -> bool:
+        """Check API /ready on model for serve app handle"""
         try:
             return await asyncio.wait_for(
                 self._handle(app).options(method_name="model_ready").remote(*args),
@@ -348,14 +349,21 @@ class Gateway:
 
     @api.get("/health/ready")
     async def ready(self):
-        results = await asyncio.gather(*(self._is_ready(m["app"]) for m in self.models))
+        """
+        Check status of all available models.
+
+        Raise 503 if any one model is not ready.
+        """
+        results = await asyncio.gather(
+            *(self._is_ready(m["application"]) for m in self.models)
+        )
         if not all(results):
             raise HTTPException(503, "one or more models not ready")
         return Response(status_code=200)
 
     @api.get("/health/live")
     async def live(self):
-        """Return is server is up"""
+        """GET return if is server is up"""
         return {"ready": True}
 
     @api.get("/models/{name}/ready")
@@ -366,18 +374,18 @@ class Gateway:
         _claims: Annotated[dict, Depends(Auth.require_auth)],
     ) -> dict:
         """Return if certain model is ready, on latest version"""
-        m = self._latest(name)
-        json = {"ready": True}
+        latest = self._latest(name)
 
-        if not await self._is_ready(m["application"], _claims):
-            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-            json["ready"] = False
-        return json
+        if not await self._is_ready(latest["application"], _claims):
+            raise HTTPException(503, "one or more models not ready")
+        return {"ready": True}
 
 
-def build_gateway(args: dict):
+def build_gateway(args: dict) -> serve.Application:
+    """Return Gateway Application to Ray Cluster"""
     return Gateway.bind(args["models"])
 
 
-def build(args: dict):
+def build(args: dict) -> serve.Application:
+    """Return GenericServe Application to Ray Cluster"""
     return GenericServe.bind(args)

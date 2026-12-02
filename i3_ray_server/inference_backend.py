@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses as dc
+import json
 import logging
 import os
 import time
@@ -8,6 +9,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 import numpy.typing as npt
+from packaging.version import Version
 
 LOGGER = logging.getLogger("ray")
 
@@ -36,6 +38,7 @@ class BackendConfig:
     model_name: str
     model_version: str
     model_path: str | None = None
+    model_file: str | None = None
     batch_max_size: int = 1
     batch_wait_time_out_s: float = 0.01
     options: dict[str, Any] = dc.field(default_factory=dict)
@@ -65,6 +68,7 @@ class InferenceBackend(ABC):
         self.model_name = config.model_name
         self.model_version = config.model_version
         self.model_path = self._get_model_path()
+        self.model_file = config.model_file
         self.batch_max_size = config.batch_max_size
         self.batch_wait_time_out_s = config.batch_wait_time_out_s
         self.model_metadata: dict[str, Any] = {
@@ -97,12 +101,15 @@ class InferenceBackend(ABC):
 
     def close(self) -> None: ...
 
+    @abstractmethod
+    def version(self) -> str: ...
+
 
 _REGISTRY: dict[str, type[InferenceBackend]] = {}
 
 
 def register_backend(name: str):
-    """Class decorator for registering a InferenceBackend"""
+    """Class decorator for registering an InferenceBackend"""
 
     def deco(cls):
         _REGISTRY[name] = cls
@@ -144,6 +151,10 @@ class OnnxBackend(InferenceBackend):
     def load(self):
         import onnxruntime as ort  # type: ignore
 
+        self._version = {
+            "onnxruntime": ort.get_version_string(),
+            "providers": ort.get_available_providers(),
+        }
         ort.preload_dlls(directory="")
 
         sess_options = ort.SessionOptions()
@@ -157,7 +168,7 @@ class OnnxBackend(InferenceBackend):
         sess_options.enable_cpu_mem_arena = True
         sess_options.enable_mem_pattern = True
         sess_options.enable_profiling = True
-        # Parallelism is handled by Ray Serve replicas (4 × 1 GPU each),
+        # Parallelism is handled by Ray Serve replicas,
         # not by threading within a session. Keeping both thread counts at 1
         # avoids TRT context thread-safety issues.
         sess_options.inter_op_num_threads = 1
@@ -192,14 +203,17 @@ class OnnxBackend(InferenceBackend):
             ort_out.type
         ]
 
+    def version(self) -> str:
+        """Return relevant package versions"""
+        return json.dumps(self._version)
+
     async def warm(self) -> npt.NDArray[Any]:
         """Warm model by running inference with zeroed tensor input array"""
-        # Convert Onnx Dtype to Numpy; Set shape dynamic size to 1
+        # Convert Onnx Dtype to Numpy; Set shape dynamic size to 1 as default
         dtype = InferenceBackend.V2_DTYPE_TO_NUMPY[
             self.model_metadata["inputs"][0]["datatype"]
         ]
         shape = np.array(self.model_metadata["inputs"][0]["shape"])
-        # set batch size to 250 for max batch size
         shape[0] = 1
 
         input_arrays = []
@@ -253,11 +267,6 @@ class OnnxBackend(InferenceBackend):
         # ORT reports symbolic dims as strings (e.g. 'unk__4862'); V2 uses -1.
         return [-1 if isinstance(s, str) else int(s) for s in shape]
 
-    def _get_providers_list(self) -> list[Any]:
-        return self._config.options.get(
-            "providers", ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        )
-
     def _configure_providers(self) -> list[str | tuple]:
         """Helper method for creating providers array for InferenceSession.
 
@@ -269,9 +278,6 @@ class OnnxBackend(InferenceBackend):
             "trt_engine_cache_path": "/tmp/trt_cache",
             "trt_timing_cache_enable": True,
             "trt_context_memory_sharing_enable": True,
-            "trt_profile_min_shapes": "Input-Branch1:1x10x10x60x16",
-            "trt_profile_max_shapes": "Input-Branch1:250x10x10x60x16",
-            "trt_profile_opt_shapes": "Input-Branch1:100x10x10x60x16",
         }
 
         providers: list = self._config.options.get("providers", None) or [
