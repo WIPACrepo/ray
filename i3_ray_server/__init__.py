@@ -1,6 +1,5 @@
-import inference_backend
-import server
+from . import server
 
-__all__ = ["inference_backend", "server"]
+__all__ = ["server"]
 # NOTE: `__version__` is not defined because this package is built using 'setuptools-scm' --
 #   use `importlib.metadata.version(...)` if you need to access version info at runtime.

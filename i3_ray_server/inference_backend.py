@@ -84,7 +84,7 @@ class InferenceBackend(ABC):
         )
 
     def options_get(self, key: str, default: Any = None) -> Any | None:
-        return self._config.options.get("key", default)
+        return self._config.options.get(key, default)
 
     @abstractmethod
     def load(self) -> None: ...
@@ -153,6 +153,7 @@ class OnnxBackend(InferenceBackend):
         sess_options.graph_optimization_level = (
             ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
         )
+
         sess_options.enable_cpu_mem_arena = True
         sess_options.enable_mem_pattern = True
         sess_options.enable_profiling = True
@@ -252,38 +253,43 @@ class OnnxBackend(InferenceBackend):
         # ORT reports symbolic dims as strings (e.g. 'unk__4862'); V2 uses -1.
         return [-1 if isinstance(s, str) else int(s) for s in shape]
 
+    def _get_providers_list(self) -> list[Any]:
+        return self._config.options.get(
+            "providers", ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        )
+
     def _configure_providers(self) -> list[str | tuple]:
         """Helper method for creating providers array for InferenceSession.
 
         Outputs list to supply to providers in Ort InferenceSession
         """
-        providers: list = self._config.options["providers"] or [
+        trt_options: dict[str, Any] = {
+            "trt_fp16_enable": True,
+            "trt_engine_cache_enable": True,
+            "trt_engine_cache_path": "/tmp/trt_cache",
+            "trt_timing_cache_enable": True,
+            "trt_context_memory_sharing_enable": True,
+            "trt_profile_min_shapes": "Input-Branch1:1x10x10x60x16",
+            "trt_profile_max_shapes": "Input-Branch1:250x10x10x60x16",
+            "trt_profile_opt_shapes": "Input-Branch1:100x10x10x60x16",
+        }
+
+        providers: list = self._config.options.get("providers", None) or [
             "CUDAExecutionProvider",
-            "CPUExecutionProvider",
+            "CPUExecautionProvider",
         ]
 
-        if "TensorrtExecutionProvider" in self._config.options["providers"]:
+        if "TensorrtExecutionProvider" in providers:
             import tensorrt  # ruff: ignore[F401]
 
-            trt_provider_options: dict[str, Any] = {
-                "trt_fp16_enable": True,
-                "trt_engine_cache_enable": True,
-                "trt_engine_cache_path": "/tmp/trt_cache",
-                "trt_timing_cache_enable": True,
-                "trt_context_memory_sharing_enable": True,
-                # Profile shapes match config.pbtxt trt_profile_*_shapes.
-                "trt_profile_min_shapes": "Input-Branch1:1x10x10x60x16",
-                "trt_profile_max_shapes": "Input-Branch1:250x10x10x60x16",
-                "trt_profile_opt_shapes": "Input-Branch1:100x10x10x60x16",
-            }
-
-            if self._config.options["trt_provider_options"]:
-                trt_provider_options = trt_provider_options | self._config.options.get(
-                    "trt_provider_options", {}
-                )
+            trt_options = trt_options | self._config.options.get(
+                "trt_provider_options", {}
+            )
 
             idx = providers.index("TensorrtExecutionProvider")
-            providers[idx] = ("TensorrtExecutionProvider", trt_provider_options)
-        # TODO: Add CUDAExecutionProvider provider options
+            providers[idx] = ("TensorrtExecutionProvider", trt_options)
+        if "CUDAExecutionProvider" in providers:
+            # TODO: Add CUDAExecutionProvider provider options
+            pass
 
         return providers

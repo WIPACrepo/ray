@@ -169,12 +169,6 @@ class GenericServe:
             f"wait_timeout={self.backend.options_get('batch_wait_timeout_s')}s"
         )
 
-    def _build(self, config: BackendConfig):
-        backend = create_backend(config)
-        backend.load()
-
-        self.config, self.backend = config, backend
-
     @api.get("/ready")
     async def model_ready(
         self,
@@ -199,7 +193,7 @@ class GenericServe:
         )
         return self.backend.model_metadata
 
-    @api.get("/warm")
+    @api.post("/warm")
     async def warm(
         self,
         _claims: Annotated[dict, Depends(Auth.require_auth)],
@@ -280,7 +274,7 @@ class GenericServe:
             "outputs": [
                 {
                     "name": self.backend.model_metadata["outputs"][0]["name"],
-                    "datatype": self.backend.model_metadata["outputs"][0]["name"],
+                    "datatype": self.backend.model_metadata["outputs"][0]["datatype"],
                     "shape": list(result.shape),
                     "data": result.flatten().tolist(),
                 }
@@ -338,19 +332,26 @@ class Gateway:
             raise HTTPException(404, f"unknown model {name!r}")
         return max(versions, key=lambda m: Version(m["version"]))
 
-    async def _is_ready(self, app: str, *args) -> dict:
+    async def _is_ready(self, app: str, *args) -> bool:
         try:
             return await asyncio.wait_for(
                 self._handle(app).options(method_name="model_ready").remote(*args),
                 timeout=2,
             )
         except TimeoutError:
-            return {"ready": False}
+            return False
 
     @api.get("/")
     async def server_metadata(self):
         """Return server metadata"""
         return {"name": "ray-serve-inference", "version": "1.0", "extensions": []}
+
+    @api.get("/health/ready")
+    async def ready(self):
+        results = await asyncio.gather(*(self._is_ready(m["app"]) for m in self.models))
+        if not all(results):
+            raise HTTPException(503, "one or more models not ready")
+        return Response(status_code=200)
 
     @api.get("/health/live")
     async def live(self):
@@ -367,6 +368,7 @@ class Gateway:
         """Return if certain model is ready, on latest version"""
         m = self._latest(name)
         json = {"ready": True}
+
         if not await self._is_ready(m["application"], _claims):
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
             json["ready"] = False
