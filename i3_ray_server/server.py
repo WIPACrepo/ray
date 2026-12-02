@@ -17,13 +17,12 @@ import numpy as np
 import numpy.typing as npt
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from inference_backend import *
 from packaging.version import Version
 from ray import serve  # type: ignore[unresolved-import,import-untyped]
 from rest_tools.utils import OpenIDAuth
 from wipac_dev_tools import from_environment_as_dataclass
 from wipac_dev_tools.logging_tools import LoggerLevel
-
-from inference_backend import *
 
 
 @dc.dataclass(frozen=True)
