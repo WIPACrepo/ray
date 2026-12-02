@@ -23,7 +23,7 @@ from rest_tools.utils import OpenIDAuth
 from wipac_dev_tools import from_environment_as_dataclass
 from wipac_dev_tools.logging_tools import LoggerLevel
 
-from .inference_backend import *
+from inference_backend import *
 
 
 @dc.dataclass(frozen=True)
@@ -332,7 +332,7 @@ class Gateway:
 
     def _latest(self, name: str) -> dict:
         """Return latest version for a model"""
-        versions = [m for m in self.models if m["model"] == name]
+        versions = [m for m in self.models if m["name"] == name]
         if not versions:
             raise HTTPException(404, f"unknown model {name!r}")
         return max(versions, key=lambda m: Version(m["version"]))

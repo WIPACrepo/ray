@@ -217,7 +217,7 @@ class OnnxBackend(InferenceBackend):
             self.model_metadata["inputs"][0]["datatype"]
         ]
         shape = np.array(self.model_metadata["inputs"][0]["shape"])
-        shape[0] = 1
+        shape[0] = self.batch_max_size
 
         input_arrays = []
         for n in range(self.batch_max_size):
