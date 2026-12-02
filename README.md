@@ -9,7 +9,7 @@ Interfacing with ray.io
 
 <dl>
     <dt><sub>URLs</sub></dt>
-    <dd><sub><a href='https://github.com/WIPACrepo/ray'>Homepage</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href='https://github.com/WIPACrepo/ray/issues'>Tracker</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href='https://github.com/WIPACrepo/ray'>Source</a></sub></dd>
+    <dd><sub><a href='https://github.com/WIPACrepo/ray'>Homepage</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href='https://github.com/WIPACrepo/ray'>Source</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href='https://github.com/WIPACrepo/ray/issues'>Tracker</a></sub></dd>
 </dl>
 
 <br>
