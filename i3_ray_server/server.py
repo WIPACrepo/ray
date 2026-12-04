@@ -352,14 +352,17 @@ class Gateway:
         return {"name": "ray-serve-inference", "version": "1.0", "extensions": []}
 
     @api.get("/health/ready")
-    async def ready(self):
+    async def ready(
+        self,
+        _claims: Annotated[dict, Depends(Auth.require_auth)],
+    ):
         """
         Check status of all available models.
 
         Raise 503 if any one model is not ready.
         """
         results = await asyncio.gather(
-            *(self._is_ready(m["application"]) for m in self.models)
+            *(self._is_ready(m["application"], _claims) for m in self.models)
         )
         if not all(results):
             raise HTTPException(503, "one or more models not ready")
