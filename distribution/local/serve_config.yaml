@@ -21,7 +21,7 @@ applications:
         CI: "True"
         LOG_LEVEL: INFO
   - name: OnnxInferenceBackend
-    route_prefix: /v2/models/tglauch_classifier
+    route_prefix: /v2/models/tglauch_classifier/versions/3
     import_path: server:build
     args:
       # runtime should match V2 Platform specs, and have an appropriate InferenceBackend:

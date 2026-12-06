@@ -17,12 +17,14 @@ import numpy as np
 import numpy.typing as npt
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from inference_backend import *
 from packaging.version import Version
 from ray import serve  # type: ignore[unresolved-import,import-untyped]
 from rest_tools.utils import OpenIDAuth
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from wipac_dev_tools import from_environment_as_dataclass
 from wipac_dev_tools.logging_tools import LoggerLevel
+
+from inference_backend import *
 
 
 @dc.dataclass(frozen=True)
@@ -47,6 +49,27 @@ def _pkg_version(pkg: str) -> str:
         return importlib.metadata.version(pkg)
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
+
+
+# ASGI Middleware class for FastAPI to route to root "/" to ""
+# since we set the the route prefix from the ServeConfig and not in FastAPI
+class EmptyPathToSlash:
+    """If the path left after the route_prefix is empty, make it '/'."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] == "http":
+            root = scope.get("root_path", "")
+            path = scope["path"]
+            remainder = path[len(root) :] if root and path.startswith(root) else path
+            if remainder == "":
+                scope = dict(scope)
+                scope["path"] = path + "/"
+                if scope.get("raw_path", None):
+                    scope["raw_path"] = scope["raw_path"] + b"/"
+        await self.app(scope, receive, send)
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +135,7 @@ class Auth:
 # ---------------------------------------------------------------------------
 
 api = FastAPI()
+api.add_middleware(EmptyPathToSlash)
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +410,17 @@ class Gateway:
         if not await self._is_ready(latest["application"], _claims):
             raise HTTPException(503, "one or more models not ready")
         return {"ready": True}
+
+    @api.post("/models/{name}/infer")
+    async def model_infer(
+        self,
+        name: str,
+        payload: dict,
+        _claims: Annotated[dict, Depends(Auth.require_auth)],
+    ):
+        m = self._latest(name)
+        handle = self._handle(m["app"])
+        return await handle.options(method_name="infer").remote(payload, _claims)
 
 
 # ---------------------------------------------------------------------------
